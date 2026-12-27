@@ -10,99 +10,151 @@
 #include "soc/clk_tree_defs.h"
 #include "esp_log.h"
 
+// i2c
+#define MPU6050_ADDR 0x68 // AD0 -> GND
 #define SDA_PIN 5
 #define SCL_PIN 4
-#define MPU6050_ADDR 0x68 // AD0 -> GND
-#define MPU6050_SCL_SPEED_HZ 400000
+#define MPU6050_SCL_SPEED_HZ 400000 // 400kHz -> fast mode | 100kHz -> slow mode
+#define GLITCH_IGNORE_COUNT_DEFAULT 7 // default value
 
-static const char *TAG = "mpu6050";
+// i2c transaction timeout
+#define MPU6050_XFER_TIMEOUT_MS 100
+
+// registers
+#define WHO_AM_I_REG 0x75
+#define MPU6050_START_ACCEL_READING_REG 0x3B // registers from 0x3B to 0x40 are accel measurements
+#define PWR_MGMT1_REG 0x6B
+#define PWR_MGMT1_ARG 0x09
+#define ACCEL_CONFIG_REG 0x1C
+#define ACCEL_CONFIG_ARG 0x00
+
+// conversion
+#define MPU6050_LSB_SENSITIVITY 16384.0f // range +-2g
+#define MPU6050_DP_NUMBER 2
+
+// delays
+#define MPU6050_DELAY_WAKE_UP_MS 100 // wait after sensor wakes up
+#define MPU6050_PERIOD_MS 250
 
 
-#define BTN_GPIO 4
+static const char *TAG = "mpu6050_lib";
 
-void app_main(void) {
+
+esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *gX, float *gY, float *gZ) {
+
 	esp_err_t err;
+	uint8_t start_reg = MPU6050_START_ACCEL_READING_REG;
+	uint8_t accel_data[6];
+		
+	// (1) read accel
+	err = i2c_master_transmit_receive(dev, &start_reg, 1, accel_data, 6, MPU6050_XFER_TIMEOUT_MS); 
+	if (err != ESP_OK) {
+		return err;
+	}
 	
-	// i2c-bus config
+	// (2) combine bits, MSB first
+	int16_t rawX = (int16_t)(accel_data[0] << 8 | accel_data[1]);
+	int16_t rawY = (int16_t)(accel_data[2] << 8 | accel_data[3]);
+	int16_t rawZ = (int16_t)(accel_data[4] << 8 | accel_data[5]);
+	
+	// (3) convert to real values
+	*gX = rawX / MPU6050_LSB_SENSITIVITY;
+	*gY = rawY / MPU6050_LSB_SENSITIVITY;
+	*gZ = rawZ / MPU6050_LSB_SENSITIVITY;
+	
+		
+	return ESP_OK;
+}
+
+
+esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
+	esp_err_t err;
+
+	// ======= CREATING I2C-BUS AND ADDING MPU6050 ========
+	// (1) i2c-bus config
 	i2c_master_bus_config_t bus_cfg = {
 		.i2c_port = I2C_NUM_0,
 		.sda_io_num = SDA_PIN,
 		.scl_io_num = SCL_PIN,
 		.clk_source = I2C_CLK_SRC_DEFAULT,
-		.glitch_ignore_cnt = 7,
+		.glitch_ignore_cnt = GLITCH_IGNORE_COUNT_DEFAULT,
 		.flags.enable_internal_pullup = true,
 	};
 	i2c_master_bus_handle_t bus;
-	ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &bus));
-	
-	// mpu6050 config
+	err = i2c_new_master_bus(&bus_cfg, &bus);
+	if (err != ESP_OK) {
+		return err;
+	}
+
+	// (2) mpu6050 config
 	i2c_device_config_t mpu6050_cfg = {
 		.dev_addr_length = I2C_ADDR_BIT_LEN_7,
 		.device_address = MPU6050_ADDR,
 		.scl_speed_hz = MPU6050_SCL_SPEED_HZ,
 	};
-	i2c_master_dev_handle_t mpu6050;
-	ESP_ERROR_CHECK(i2c_master_bus_add_device(bus, &mpu6050_cfg, &mpu6050));
-	
-	
-	// write 0x09 in PWR_MGMT1 register (0x6B): sleep off, PLL with X axis gyro reference, temp disable
-	const uint8_t data[2] = {0x6B, 0x09};
-	err = i2c_master_transmit(mpu6050, data, 2, 100);
+	err = i2c_master_bus_add_device(bus, &mpu6050_cfg, dev);
 	if (err != ESP_OK) {
-		ESP_LOGW(TAG, "transmit failed: %s", esp_err_to_name(err));
+		return err;
 	}
 	
-	
-	// write 0x00 in ACCEL_CONFIG register (0x1C): self test off, range +-2g
-	const uint8_t accel_cfg_reg[2] = {0x1C, 0x00};
-	err = i2c_master_transmit(mpu6050, accel_cfg_reg, 2, 100);
-	if (err != ESP_OK) {
-		ESP_LOGW(TAG, "transmit failed: %s", esp_err_to_name(err));
-	}
-	
-	// read WHO_AM_I register
-	const uint8_t who_am_i_reg = 0x75;
+	// ======= CONFIGURE SENSOR REGISTERS ========
+	// (1) check WHO_AM_I register
+	const uint8_t who_am_i_reg = WHO_AM_I_REG;
 	uint8_t who_am_i = 0;
-	
-	err = i2c_master_transmit_receive(mpu6050, &who_am_i_reg, 1, &who_am_i, 1, 100);
+
+	err = i2c_master_transmit_receive(*dev, &who_am_i_reg, 1, &who_am_i, 1, MPU6050_XFER_TIMEOUT_MS);
 	if (err != ESP_OK) {
-		ESP_LOGW(TAG, "transmit failed: %s", esp_err_to_name(err));
+		return err;
+	}
+
+	if (who_am_i == MPU6050_ADDR) {
+		ESP_LOGI(TAG, "DEVICE ADDRESS: 0x%02X", who_am_i);
+	} else {
+		ESP_LOGW(TAG, "UNEXPECTED DEVICE ADDRESS: 0x%02X", who_am_i);
+	}
+
+	// (2) write in PWR_MGMT1 register: sleep off, PLL with X axis gyro reference, temp disable
+	const uint8_t data[2] = {PWR_MGMT1_REG, PWR_MGMT1_ARG};
+	err = i2c_master_transmit(*dev, data, 2, MPU6050_XFER_TIMEOUT_MS);
+	if (err != ESP_OK) {
+		return err;
 	}
 	
-	// display the address
-	ESP_LOGI(TAG, "device address: 0x%02X", who_am_i);
-	if (who_am_i != MPU6050_ADDR) {
-		ESP_LOGW(TAG, "unexpected device address: 0x%02X", who_am_i);
+	vTaskDelay(pdMS_TO_TICKS(MPU6050_DELAY_WAKE_UP_MS)); // wait for sensor startup
+	
+	// (3) write in ACCEL_CONFIG register: self test off, range +-2g
+	const uint8_t accel_cfg_reg[2] = {ACCEL_CONFIG_REG, ACCEL_CONFIG_ARG};
+	err = i2c_master_transmit(*dev, accel_cfg_reg, 2, MPU6050_XFER_TIMEOUT_MS);
+	if (err != ESP_OK) {
+		return err;
 	}
 	
-	ESP_LOGI(TAG, "READY");
+	ESP_LOGI(TAG, "INIT COMPLETED");	
 	
-	
-	
-	
-	
+	return ESP_OK;
+}
+
+
+void app_main(void) {
+	esp_err_t err;
+	i2c_master_dev_handle_t mpu6050;
+	mpu6050_init(&mpu6050);
 	
 	// reading accel in a loop
-	while (1) {
-		esp_err_t err;
-		uint8_t start_measuring_reg = 0x3B;
-		uint8_t accel_data[6];
+	while(1) {
+		float gX = 0, gY = 0, gZ = 0;
+        err = mpu6050_read_accel(mpu6050, &gX, &gY, &gZ);
 		
-		err = i2c_master_transmit_receive(mpu6050, &start_measuring_reg, 1, accel_data, 6, 100); 
 		if (err != ESP_OK) {
-			ESP_LOGW(TAG, "accel reading failed: %s", esp_err_to_name(err));
-			vTaskDelay(pdMS_TO_TICKS(250));
-			continue;
+			ESP_LOGW(TAG, "ACCEL READ FAILED: %s", esp_err_to_name(err));
+		} else {
+			ESP_LOGI(TAG, "OX: %+7.*f | OY: %+7.*f | OZ: %+7.*f", 
+				MPU6050_DP_NUMBER, gX,
+				MPU6050_DP_NUMBER, gY,
+				MPU6050_DP_NUMBER, gZ);
 		}
 		
-		int16_t accel_data_x = (int16_t)accel_data[0] << 8 | accel_data[1];
-		int16_t accel_data_y = (int16_t)accel_data[2] << 8 | accel_data[3];
-		int16_t accel_data_z = (int16_t)accel_data[4] << 8 | accel_data[5];
-		
-		ESP_LOGI(TAG, "OX: %4.2f | OY: %4.2f | OZ: %4.2f", 
-			accel_data_x / 16384.0 , accel_data_y / 16384.0, accel_data_z / 16384.0);
-		
-		vTaskDelay(pdMS_TO_TICKS(250));
+		vTaskDelay(pdMS_TO_TICKS(MPU6050_PERIOD_MS));
 	}
 	
 	
