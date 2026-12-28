@@ -25,18 +25,22 @@
 #define MPU6050_REG_WHO_AM_I		 0x75
 #define MPU6050_REG_ACCEL_XOUT_H     0x3B     // registers from 0x3B to 0x40 are accel measurements
 #define MPU6050_REG_TEMP_OUT_H       0x41     // registers from 0x41 to 0x42 are temp measurements
+#define MPU6050_REG_GYRO_XOUT_H      0x43     // registers from 0x43 to 0x48 are gyro measurements
 #define MPU6050_REG_PWR_MGMT_1 		 0x6B
 #define MPU6050_REG_ACCEL_CONFIG 	 0x1C
+#define MPU6050_REG_GYRO_CONFIG      0x1B
 
 // MPU6050: register values
 #define MPU6050_PWR_MGMT_1_VAL 		 0x01     // sleep off, temp on, clock: PLL with X gyro
 #define MPU6050_ACCEL_CONFIG_VAL	 0x00     // self test off, range +-2g
+#define MPU6050_GYRO_CONFIG_VAL      0x00     // self test off, range +-250 deg/s
 #define MPU6050_WHO_AM_I_VAL         0x68     // does not depend on AD0
 
 // MPU6050: conversion
-#define MPU6050_ACCEL_LSB_PER_G 	 16384.0f // for range +-2g
+#define MPU6050_ACCEL_LSB_PER_G 	 16384.0f // accel sensitivity (for range +-2g)
 #define MPU6050_TEMP_LSB_PER_DEG_C   340.0f   // temperature sensitivity
 #define MPU6050_TEMP_OFFSET_DEG_C    36.53f   // temperature when raw value is 0
+#define MPU6050_GYRO_LSB_PER_DEG     131.0f   // gyro sensitivity (for range +-250 deg/s)
 
 // MPU6050: delays
 #define MPU6050_WAKE_UP_DELAY_MS     100	  // wait after sensor wakes up
@@ -44,17 +48,44 @@
 // app
 #define ACCEL_PERIOD_MS 	 		 250
 #define TEMP_PERIOD_MS     		     3000
+#define GYRO_PERIOD_MS               250
 #define ACCEL_DP_NUMBER 	         2
 
 
 static const char *TAG = "mpu6050_lib";
 
 
+esp_err_t mpu6050_read_gyro (i2c_master_dev_handle_t dev, float *X, float *Y, float *Z) {
+	
+	esp_err_t err;
+	const uint8_t start_reg = MPU6050_REG_GYRO_XOUT_H;
+	uint8_t gyro_data[6];
+	
+	// (1) read gyro
+	err = i2c_master_transmit_receive(dev, &start_reg, 1, gyro_data, 6, MPU6050_XFER_TIMEOUT_MS);
+	if (err != ESP_OK) {
+		return err;
+	}
+	
+	// (2) combine bytes, high byte first
+	int16_t rawX = (int16_t) (gyro_data[0] << 8 | gyro_data[1]);
+	int16_t rawY = (int16_t) (gyro_data[2] << 8 | gyro_data[3]);
+	int16_t rawZ = (int16_t) (gyro_data[4] << 8 | gyro_data[5]);
+	
+	// (3) convert to real values
+	*X = rawX / MPU6050_GYRO_LSB_PER_DEG;
+	*Y = rawY / MPU6050_GYRO_LSB_PER_DEG;	
+	*Z = rawZ / MPU6050_GYRO_LSB_PER_DEG;
+	
+	return ESP_OK;
+
+}
+
 // read acceleration on 3 axes, in g
 esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *gX, float *gY, float *gZ) {
 
 	esp_err_t err;
-	uint8_t start_reg = MPU6050_REG_ACCEL_XOUT_H;
+	const uint8_t start_reg = MPU6050_REG_ACCEL_XOUT_H;
 	uint8_t accel_data[6];
 		
 	// (1) read accel
@@ -163,6 +194,13 @@ esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
 		return err;
 	}
 	
+	// (4) write in GYRO_CONFIG register: self test off, range +-250 deg/s
+	const uint8_t gyro_cfg_reg[2] = {MPU6050_REG_GYRO_CONFIG, MPU6050_GYRO_CONFIG_VAL};
+	err = i2c_master_transmit(*dev, gyro_cfg_reg, 2, MPU6050_XFER_TIMEOUT_MS);
+	if (err != ESP_OK) {
+		return err;
+	}
+	
 	ESP_LOGI(TAG, "INIT COMPLETED");	
 	
 	return ESP_OK;
@@ -174,19 +212,36 @@ void app_main(void) {
 	i2c_master_dev_handle_t mpu6050;
 	mpu6050_init(&mpu6050);
 	
-	// read temp in loop
+	// ===== GYRO READING =====
 	while (1) {
-		float temp_C = 0.0;
-		err = mpu6050_read_temp_C(mpu6050, &temp_C);
+		float X = 0, Y = 0, Z = 0;
+		err = mpu6050_read_gyro(mpu6050, &X, &Y, &Z);
 		if (err != ESP_OK) {
-			ESP_LOGW(TAG, "TEMP READ FAILED: %s", esp_err_to_name(err));
+			ESP_LOGW(TAG, "GYRO READ FAILED: %s", esp_err_to_name(err));
 		} else {
-			ESP_LOGI(TAG, "TEMP_CELSIUS: %.2f", temp_C);
+			ESP_LOGI(TAG, "GYRO | X: %+8.2f Y: %+8.2f Z: %+8.2f (deg/s)", X, Y, Z);
 		}
-		
-		vTaskDelay(pdMS_TO_TICKS(TEMP_PERIOD_MS));
+				
+		vTaskDelay(pdMS_TO_TICKS(GYRO_PERIOD_MS));
 	}
 	
+	
+	// ===== TEMP READING =====
+	// read temp in loop
+//	while (1) {
+//		float temp_C = 0.0;
+//		err = mpu6050_read_temp_C(mpu6050, &temp_C);
+//		if (err != ESP_OK) {
+//			ESP_LOGW(TAG, "TEMP READ FAILED: %s", esp_err_to_name(err));
+//		} else {
+//			ESP_LOGI(TAG, "TEMP_CELSIUS: %.2f", temp_C);
+//		}
+//		
+//		vTaskDelay(pdMS_TO_TICKS(TEMP_PERIOD_MS));
+//	}
+	
+	
+	// ===== ACCEL READING ======
 	// reading accel in a loop
 //	while(1) {
 //		float gX = 0, gY = 0, gZ = 0;
