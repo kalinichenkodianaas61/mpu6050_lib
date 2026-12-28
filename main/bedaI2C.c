@@ -10,44 +10,51 @@
 #include "soc/clk_tree_defs.h"
 #include "esp_log.h"
 
-// i2c
-#define MPU6050_ADDR 0x68 // AD0 -> GND
-#define SDA_PIN 5
-#define SCL_PIN 4
-#define MPU6050_SCL_SPEED_HZ 400000 // 400kHz -> fast mode | 100kHz -> slow mode
-#define GLITCH_IGNORE_COUNT_DEFAULT 7 // default value
 
-// i2c transaction timeout
-#define MPU6050_XFER_TIMEOUT_MS 100
+// board: pins and I2C bus
+#define I2C_SDA_PIN 				 5
+#define I2C_SCL_PIN 				 4
+#define I2C_GLITCH_IGNORE_CNT        7        // filter out short spikes, 7 is the typical value
 
-// registers
-#define WHO_AM_I_REG 0x75
-#define MPU6050_START_ACCEL_READING_REG 0x3B // registers from 0x3B to 0x40 are accel measurements
-#define PWR_MGMT1_REG 0x6B
-#define PWR_MGMT1_ARG 0x01 // 0x09 if temp is disabled
-#define ACCEL_CONFIG_REG 0x1C
-#define ACCEL_CONFIG_ARG 0x00
-#define MPU6050_START_TEMP_READING_REG 0x41 // registers from 0x41 to 0x42 are temp measurements
+// MPU6050: I2C
+#define MPU6050_ADDR 				 0x68     // AD0 -> GND (0x69 if AD0 -> VCC)
+#define MPU6050_SCL_SPEED_HZ 		 400000   // 400kHz -> fast mode, max for this sensor
+#define MPU6050_XFER_TIMEOUT_MS 	 100
 
-// conversion
-#define MPU6050_LSB_SENSITIVITY 16384.0f // range +-2g
-#define MPU6050_DP_NUMBER 		2
+// MPU6050: registers
+#define MPU6050_REG_WHO_AM_I		 0x75
+#define MPU6050_REG_ACCEL_XOUT_H     0x3B     // registers from 0x3B to 0x40 are accel measurements
+#define MPU6050_REG_TEMP_OUT_H       0x41     // registers from 0x41 to 0x42 are temp measurements
+#define MPU6050_REG_PWR_MGMT_1 		 0x6B
+#define MPU6050_REG_ACCEL_CONFIG 	 0x1C
 
-#define TEMP_LSB_PER_DEG_C  340.0f  // temperature sensitivity
-#define TEMP_OFFSET_DEG_C   36.53f  // temperature when raw value is 0
+// MPU6050: register values
+#define MPU6050_PWR_MGMT_1_VAL 		 0x01     // sleep off, temp on, clock: PLL with X gyro
+#define MPU6050_ACCEL_CONFIG_VAL	 0x00     // self test off, range +-2g
+#define MPU6050_WHO_AM_I_VAL         0x68     // does not depend on AD0
 
-// delays
-#define MPU6050_DELAY_WAKE_UP_MS 100 // wait after sensor wakes up
-#define MPU6050_PERIOD_MS 		 250
+// MPU6050: conversion
+#define MPU6050_ACCEL_LSB_PER_G 	 16384.0f // for range +-2g
+#define MPU6050_TEMP_LSB_PER_DEG_C   340.0f   // temperature sensitivity
+#define MPU6050_TEMP_OFFSET_DEG_C    36.53f   // temperature when raw value is 0
+
+// MPU6050: delays
+#define MPU6050_WAKE_UP_DELAY_MS     100	  // wait after sensor wakes up
+
+// app
+#define ACCEL_PERIOD_MS 	 		 250
+#define TEMP_PERIOD_MS     		     3000
+#define ACCEL_DP_NUMBER 	         2
 
 
 static const char *TAG = "mpu6050_lib";
 
 
+// read acceleration on 3 axes, in g
 esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *gX, float *gY, float *gZ) {
 
 	esp_err_t err;
-	uint8_t start_reg = MPU6050_START_ACCEL_READING_REG;
+	uint8_t start_reg = MPU6050_REG_ACCEL_XOUT_H;
 	uint8_t accel_data[6];
 		
 	// (1) read accel
@@ -56,24 +63,25 @@ esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *gX, float *gY,
 		return err;
 	}
 	
-	// (2) combine bits, MSB first
+	// (2) combine bytes, high byte first
 	int16_t rawX = (int16_t)(accel_data[0] << 8 | accel_data[1]);
 	int16_t rawY = (int16_t)(accel_data[2] << 8 | accel_data[3]);
 	int16_t rawZ = (int16_t)(accel_data[4] << 8 | accel_data[5]);
 	
 	// (3) convert to real values
-	*gX = rawX / MPU6050_LSB_SENSITIVITY;
-	*gY = rawY / MPU6050_LSB_SENSITIVITY;
-	*gZ = rawZ / MPU6050_LSB_SENSITIVITY;
+	*gX = rawX / MPU6050_ACCEL_LSB_PER_G;
+	*gY = rawY / MPU6050_ACCEL_LSB_PER_G;
+	*gZ = rawZ / MPU6050_ACCEL_LSB_PER_G;
 	
 		
 	return ESP_OK;
 }
 
 
+// read chip temperature, in degrees Celsius
 esp_err_t mpu6050_read_temp_C(i2c_master_dev_handle_t dev, float *temp_C) {
 	esp_err_t err;
-	const uint8_t start_reg = MPU6050_START_TEMP_READING_REG; // 0x41-0x42 is TEMP_OUT, MSB
+	const uint8_t start_reg = MPU6050_REG_TEMP_OUT_H; // 0x41-0x42 is TEMP_OUT, MSB
 	uint8_t data[2];
 
 	// (1) read temp
@@ -82,16 +90,17 @@ esp_err_t mpu6050_read_temp_C(i2c_master_dev_handle_t dev, float *temp_C) {
 		return err;
 	}
 	
-	// (2) combine bits, MSB first
+	// (2) combine bytes, high byte first
 	int16_t rawTemp = (int16_t) (data[0] << 8 | data[1]);
 	
 	// (3) convert to real values
-	*temp_C = rawTemp / TEMP_LSB_PER_DEG_C + TEMP_OFFSET_DEG_C; 
+	*temp_C = rawTemp / MPU6050_TEMP_LSB_PER_DEG_C + MPU6050_TEMP_OFFSET_DEG_C; 
 	
 	return ESP_OK;
 }
 
 
+// create I2C bus, add the sensor and configure it
 esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
 	esp_err_t err;
 
@@ -99,10 +108,10 @@ esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
 	// (1) i2c-bus config
 	i2c_master_bus_config_t bus_cfg = {
 		.i2c_port = I2C_NUM_0,
-		.sda_io_num = SDA_PIN,
-		.scl_io_num = SCL_PIN,
+		.sda_io_num = I2C_SDA_PIN,
+		.scl_io_num = I2C_SCL_PIN,
 		.clk_source = I2C_CLK_SRC_DEFAULT,
-		.glitch_ignore_cnt = GLITCH_IGNORE_COUNT_DEFAULT,
+		.glitch_ignore_cnt = I2C_GLITCH_IGNORE_CNT,
 		.flags.enable_internal_pullup = true,
 	};
 	i2c_master_bus_handle_t bus;
@@ -124,7 +133,7 @@ esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
 	
 	// ======= CONFIGURE SENSOR REGISTERS ========
 	// (1) check WHO_AM_I register
-	const uint8_t who_am_i_reg = WHO_AM_I_REG;
+	const uint8_t who_am_i_reg = MPU6050_REG_WHO_AM_I;
 	uint8_t who_am_i = 0;
 
 	err = i2c_master_transmit_receive(*dev, &who_am_i_reg, 1, &who_am_i, 1, MPU6050_XFER_TIMEOUT_MS);
@@ -139,16 +148,16 @@ esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
 	}
 
 	// (2) write in PWR_MGMT1 register: sleep off, PLL with X axis gyro reference, temp disable
-	const uint8_t data[2] = {PWR_MGMT1_REG, PWR_MGMT1_ARG};
+	const uint8_t data[2] = {MPU6050_REG_PWR_MGMT_1, MPU6050_PWR_MGMT_1_VAL};
 	err = i2c_master_transmit(*dev, data, 2, MPU6050_XFER_TIMEOUT_MS);
 	if (err != ESP_OK) {
 		return err;
 	}
 	
-	vTaskDelay(pdMS_TO_TICKS(MPU6050_DELAY_WAKE_UP_MS)); // wait for sensor startup
+	vTaskDelay(pdMS_TO_TICKS(MPU6050_WAKE_UP_DELAY_MS)); // wait for sensor startup
 	
 	// (3) write in ACCEL_CONFIG register: self test off, range +-2g
-	const uint8_t accel_cfg_reg[2] = {ACCEL_CONFIG_REG, ACCEL_CONFIG_ARG};
+	const uint8_t accel_cfg_reg[2] = {MPU6050_REG_ACCEL_CONFIG, MPU6050_ACCEL_CONFIG_VAL};
 	err = i2c_master_transmit(*dev, accel_cfg_reg, 2, MPU6050_XFER_TIMEOUT_MS);
 	if (err != ESP_OK) {
 		return err;
@@ -175,7 +184,7 @@ void app_main(void) {
 			ESP_LOGI(TAG, "TEMP_CELSIUS: %.2f", temp_C);
 		}
 		
-		vTaskDelay(pdMS_TO_TICKS(3000));
+		vTaskDelay(pdMS_TO_TICKS(TEMP_PERIOD_MS));
 	}
 	
 	// reading accel in a loop
@@ -187,12 +196,12 @@ void app_main(void) {
 //			ESP_LOGW(TAG, "ACCEL READ FAILED: %s", esp_err_to_name(err));
 //		} else {
 //			ESP_LOGI(TAG, "OX: %+7.*f | OY: %+7.*f | OZ: %+7.*f", 
-//				MPU6050_DP_NUMBER, gX,
-//				MPU6050_DP_NUMBER, gY,
-//				MPU6050_DP_NUMBER, gZ);
+//				ACCEL_DP_NUMBER, gX,
+//				ACCEL_DP_NUMBER, gY,
+//				ACCEL_DP_NUMBER, gZ);
 //		}
 //		
-//		vTaskDelay(pdMS_TO_TICKS(MPU6050_PERIOD_MS));
+//		vTaskDelay(pdMS_TO_TICKS(ACCEL_PERIOD_MS));
 //	}
 //	
 	
