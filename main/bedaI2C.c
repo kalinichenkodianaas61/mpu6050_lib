@@ -24,17 +24,21 @@
 #define WHO_AM_I_REG 0x75
 #define MPU6050_START_ACCEL_READING_REG 0x3B // registers from 0x3B to 0x40 are accel measurements
 #define PWR_MGMT1_REG 0x6B
-#define PWR_MGMT1_ARG 0x09
+#define PWR_MGMT1_ARG 0x01 // 0x09 if temp is disabled
 #define ACCEL_CONFIG_REG 0x1C
 #define ACCEL_CONFIG_ARG 0x00
+#define MPU6050_START_TEMP_READING_REG 0x41 // registers from 0x41 to 0x42 are temp measurements
 
 // conversion
 #define MPU6050_LSB_SENSITIVITY 16384.0f // range +-2g
-#define MPU6050_DP_NUMBER 2
+#define MPU6050_DP_NUMBER 		2
+
+#define TEMP_LSB_PER_DEG_C  340.0f  // temperature sensitivity
+#define TEMP_OFFSET_DEG_C   36.53f  // temperature when raw value is 0
 
 // delays
 #define MPU6050_DELAY_WAKE_UP_MS 100 // wait after sensor wakes up
-#define MPU6050_PERIOD_MS 250
+#define MPU6050_PERIOD_MS 		 250
 
 
 static const char *TAG = "mpu6050_lib";
@@ -63,6 +67,27 @@ esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *gX, float *gY,
 	*gZ = rawZ / MPU6050_LSB_SENSITIVITY;
 	
 		
+	return ESP_OK;
+}
+
+
+esp_err_t mpu6050_read_temp_C(i2c_master_dev_handle_t dev, float *temp_C) {
+	esp_err_t err;
+	const uint8_t start_reg = MPU6050_START_TEMP_READING_REG; // 0x41-0x42 is TEMP_OUT, MSB
+	uint8_t data[2];
+
+	// (1) read temp
+	err = i2c_master_transmit_receive(dev, &start_reg, 1, data, 2, 100);
+	if (err != ESP_OK) {
+		return err;
+	}
+	
+	// (2) combine bits, MSB first
+	int16_t rawTemp = (int16_t) (data[0] << 8 | data[1]);
+	
+	// (3) convert to real values
+	*temp_C = rawTemp / TEMP_LSB_PER_DEG_C + TEMP_OFFSET_DEG_C; 
+	
 	return ESP_OK;
 }
 
@@ -140,23 +165,36 @@ void app_main(void) {
 	i2c_master_dev_handle_t mpu6050;
 	mpu6050_init(&mpu6050);
 	
-	// reading accel in a loop
-	while(1) {
-		float gX = 0, gY = 0, gZ = 0;
-        err = mpu6050_read_accel(mpu6050, &gX, &gY, &gZ);
-		
+	// read temp in loop
+	while (1) {
+		float temp_C = 0.0;
+		err = mpu6050_read_temp_C(mpu6050, &temp_C);
 		if (err != ESP_OK) {
-			ESP_LOGW(TAG, "ACCEL READ FAILED: %s", esp_err_to_name(err));
+			ESP_LOGW(TAG, "TEMP READ FAILED: %s", esp_err_to_name(err));
 		} else {
-			ESP_LOGI(TAG, "OX: %+7.*f | OY: %+7.*f | OZ: %+7.*f", 
-				MPU6050_DP_NUMBER, gX,
-				MPU6050_DP_NUMBER, gY,
-				MPU6050_DP_NUMBER, gZ);
+			ESP_LOGI(TAG, "TEMP_CELSIUS: %.2f", temp_C);
 		}
 		
-		vTaskDelay(pdMS_TO_TICKS(MPU6050_PERIOD_MS));
+		vTaskDelay(pdMS_TO_TICKS(3000));
 	}
 	
+	// reading accel in a loop
+//	while(1) {
+//		float gX = 0, gY = 0, gZ = 0;
+//        err = mpu6050_read_accel(mpu6050, &gX, &gY, &gZ);
+//		
+//		if (err != ESP_OK) {
+//			ESP_LOGW(TAG, "ACCEL READ FAILED: %s", esp_err_to_name(err));
+//		} else {
+//			ESP_LOGI(TAG, "OX: %+7.*f | OY: %+7.*f | OZ: %+7.*f", 
+//				MPU6050_DP_NUMBER, gX,
+//				MPU6050_DP_NUMBER, gY,
+//				MPU6050_DP_NUMBER, gZ);
+//		}
+//		
+//		vTaskDelay(pdMS_TO_TICKS(MPU6050_PERIOD_MS));
+//	}
+//	
 	
 
 }
