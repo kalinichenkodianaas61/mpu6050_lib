@@ -1,2 +1,2 @@
-idf_component_register(SRCS "bedaI2C.c"
+idf_component_register(SRCS "main.c"
                     INCLUDE_DIRS ".")

@@ -1,15 +1,8 @@
 #include <stdio.h>
-#include <stdbool.h>
-#include "driver/i2c_types.h"
-#include "esp_err.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/projdefs.h"
 #include "freertos/task.h"
-#include "driver/i2c_master.h"
-#include "hal/i2c_types.h"
-#include "soc/clk_tree_defs.h"
 #include "esp_log.h"
-
+#include "mpu6050.h"
 
 // board: pins and I2C bus
 #define I2C_SDA_PIN 				 5
@@ -49,89 +42,12 @@
 #define ACCEL_PERIOD_MS 	 		 250
 #define TEMP_PERIOD_MS     		     3000
 #define GYRO_PERIOD_MS               250
-#define ACCEL_DP_NUMBER 	         2
+#define ACCEL_DP_NUMBER 	         2         // decimal places for printing 
 
 
-static const char *TAG = "mpu6050_lib";
+static const char *TAG = "mpu6050";
 
 
-esp_err_t mpu6050_read_gyro (i2c_master_dev_handle_t dev, float *X, float *Y, float *Z) {
-	
-	esp_err_t err;
-	const uint8_t start_reg = MPU6050_REG_GYRO_XOUT_H;
-	uint8_t gyro_data[6];
-	
-	// (1) read gyro
-	err = i2c_master_transmit_receive(dev, &start_reg, 1, gyro_data, 6, MPU6050_XFER_TIMEOUT_MS);
-	if (err != ESP_OK) {
-		return err;
-	}
-	
-	// (2) combine bytes, high byte first
-	int16_t rawX = (int16_t) (gyro_data[0] << 8 | gyro_data[1]);
-	int16_t rawY = (int16_t) (gyro_data[2] << 8 | gyro_data[3]);
-	int16_t rawZ = (int16_t) (gyro_data[4] << 8 | gyro_data[5]);
-	
-	// (3) convert to real values
-	*X = rawX / MPU6050_GYRO_LSB_PER_DEG;
-	*Y = rawY / MPU6050_GYRO_LSB_PER_DEG;	
-	*Z = rawZ / MPU6050_GYRO_LSB_PER_DEG;
-	
-	return ESP_OK;
-
-}
-
-// read acceleration on 3 axes, in g
-esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *gX, float *gY, float *gZ) {
-
-	esp_err_t err;
-	const uint8_t start_reg = MPU6050_REG_ACCEL_XOUT_H;
-	uint8_t accel_data[6];
-		
-	// (1) read accel
-	err = i2c_master_transmit_receive(dev, &start_reg, 1, accel_data, 6, MPU6050_XFER_TIMEOUT_MS); 
-	if (err != ESP_OK) {
-		return err;
-	}
-	
-	// (2) combine bytes, high byte first
-	int16_t rawX = (int16_t)(accel_data[0] << 8 | accel_data[1]);
-	int16_t rawY = (int16_t)(accel_data[2] << 8 | accel_data[3]);
-	int16_t rawZ = (int16_t)(accel_data[4] << 8 | accel_data[5]);
-	
-	// (3) convert to real values
-	*gX = rawX / MPU6050_ACCEL_LSB_PER_G;
-	*gY = rawY / MPU6050_ACCEL_LSB_PER_G;
-	*gZ = rawZ / MPU6050_ACCEL_LSB_PER_G;
-	
-		
-	return ESP_OK;
-}
-
-
-// read chip temperature, in degrees Celsius
-esp_err_t mpu6050_read_temp_C(i2c_master_dev_handle_t dev, float *temp_C) {
-	esp_err_t err;
-	const uint8_t start_reg = MPU6050_REG_TEMP_OUT_H; // 0x41-0x42 is TEMP_OUT, MSB
-	uint8_t data[2];
-
-	// (1) read temp
-	err = i2c_master_transmit_receive(dev, &start_reg, 1, data, 2, 100);
-	if (err != ESP_OK) {
-		return err;
-	}
-	
-	// (2) combine bytes, high byte first
-	int16_t rawTemp = (int16_t) (data[0] << 8 | data[1]);
-	
-	// (3) convert to real values
-	*temp_C = rawTemp / MPU6050_TEMP_LSB_PER_DEG_C + MPU6050_TEMP_OFFSET_DEG_C; 
-	
-	return ESP_OK;
-}
-
-
-// create I2C bus, add the sensor and configure it
 esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
 	esp_err_t err;
 
@@ -206,66 +122,79 @@ esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
 	return ESP_OK;
 }
 
-
-void app_main(void) {
+esp_err_t mpu6050_read_temp_C(i2c_master_dev_handle_t dev, float *temp_C) {
 	esp_err_t err;
-	i2c_master_dev_handle_t mpu6050;
-	mpu6050_init(&mpu6050);
-	
-	// ===== GYRO READING =====
-	while (1) {
-		float X = 0, Y = 0, Z = 0;
-		err = mpu6050_read_gyro(mpu6050, &X, &Y, &Z);
-		if (err != ESP_OK) {
-			ESP_LOGW(TAG, "GYRO READ FAILED: %s", esp_err_to_name(err));
-		} else {
-			ESP_LOGI(TAG, "GYRO | X: %+8.2f Y: %+8.2f Z: %+8.2f (deg/s)", X, Y, Z);
-		}
-				
-		vTaskDelay(pdMS_TO_TICKS(GYRO_PERIOD_MS));
+	const uint8_t start_reg = MPU6050_REG_TEMP_OUT_H; // 0x41-0x42 is TEMP_OUT, MSB
+	uint8_t data[2];
+
+	// (1) read temp
+	err = i2c_master_transmit_receive(dev, &start_reg, 1, data, 2, 100);
+	if (err != ESP_OK) {
+		return err;
 	}
 	
+	// (2) combine bytes, high byte first
+	int16_t rawTemp = (int16_t) (data[0] << 8 | data[1]);
 	
-	// ===== TEMP READING =====
-	// read temp in loop
-//	while (1) {
-//		float temp_C = 0.0;
-//		err = mpu6050_read_temp_C(mpu6050, &temp_C);
-//		if (err != ESP_OK) {
-//			ESP_LOGW(TAG, "TEMP READ FAILED: %s", esp_err_to_name(err));
-//		} else {
-//			ESP_LOGI(TAG, "TEMP_CELSIUS: %.2f", temp_C);
-//		}
-//		
-//		vTaskDelay(pdMS_TO_TICKS(TEMP_PERIOD_MS));
-//	}
+	// (3) convert to real values
+	*temp_C = rawTemp / MPU6050_TEMP_LSB_PER_DEG_C + MPU6050_TEMP_OFFSET_DEG_C; 
 	
+	return ESP_OK;
+}
+
+
+esp_err_t mpu6050_read_gyro (i2c_master_dev_handle_t dev, float *X, float *Y, float *Z) {
 	
-	// ===== ACCEL READING ======
-	// reading accel in a loop
-//	while(1) {
-//		float gX = 0, gY = 0, gZ = 0;
-//        err = mpu6050_read_accel(mpu6050, &gX, &gY, &gZ);
-//		
-//		if (err != ESP_OK) {
-//			ESP_LOGW(TAG, "ACCEL READ FAILED: %s", esp_err_to_name(err));
-//		} else {
-//			ESP_LOGI(TAG, "OX: %+7.*f | OY: %+7.*f | OZ: %+7.*f", 
-//				ACCEL_DP_NUMBER, gX,
-//				ACCEL_DP_NUMBER, gY,
-//				ACCEL_DP_NUMBER, gZ);
-//		}
-//		
-//		vTaskDelay(pdMS_TO_TICKS(ACCEL_PERIOD_MS));
-//	}
-//	
+	esp_err_t err;
+	const uint8_t start_reg = MPU6050_REG_GYRO_XOUT_H;
+	uint8_t gyro_data[6];
 	
+	// (1) read gyro
+	err = i2c_master_transmit_receive(dev, &start_reg, 1, gyro_data, 6, MPU6050_XFER_TIMEOUT_MS);
+	if (err != ESP_OK) {
+		return err;
+	}
+	
+	// (2) combine bytes, high byte first
+	int16_t rawX = (int16_t) (gyro_data[0] << 8 | gyro_data[1]);
+	int16_t rawY = (int16_t) (gyro_data[2] << 8 | gyro_data[3]);
+	int16_t rawZ = (int16_t) (gyro_data[4] << 8 | gyro_data[5]);
+	
+	// (3) convert to real values
+	*X = rawX / MPU6050_GYRO_LSB_PER_DEG;
+	*Y = rawY / MPU6050_GYRO_LSB_PER_DEG;	
+	*Z = rawZ / MPU6050_GYRO_LSB_PER_DEG;
+	
+	return ESP_OK;
 
 }
 
 
+esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *gX, float *gY, float *gZ) {
 
-
+	esp_err_t err;
+	const uint8_t start_reg = MPU6050_REG_ACCEL_XOUT_H;
+	uint8_t accel_data[6];
+		
+	// (1) read accel
+	err = i2c_master_transmit_receive(dev, &start_reg, 1, accel_data, 6, MPU6050_XFER_TIMEOUT_MS); 
+	if (err != ESP_OK) {
+		return err;
+	}
+	
+	// (2) combine bytes, high byte first
+	int16_t rawX = (int16_t)(accel_data[0] << 8 | accel_data[1]);
+	int16_t rawY = (int16_t)(accel_data[2] << 8 | accel_data[3]);
+	int16_t rawZ = (int16_t)(accel_data[4] << 8 | accel_data[5]);
+	
+	// (3) convert to real values
+	*gX = rawX / MPU6050_ACCEL_LSB_PER_G;
+	*gY = rawY / MPU6050_ACCEL_LSB_PER_G;
+	*gZ = rawZ / MPU6050_ACCEL_LSB_PER_G;
+	
+		
+	return ESP_OK;
+}
 
 
 
