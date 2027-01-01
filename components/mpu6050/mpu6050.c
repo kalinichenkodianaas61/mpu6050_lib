@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/projdefs.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "mpu6050.h"
@@ -34,6 +35,10 @@
 #define MPU6050_TEMP_LSB_PER_DEG_C   340.0f   // temperature sensitivity
 #define MPU6050_TEMP_OFFSET_DEG_C    36.53f   // temperature when raw value is 0
 #define MPU6050_GYRO_LSB_PER_DEG     131.0f   // gyro sensitivity (for range +-250 deg/s)
+
+// MPU6050: gyro calibration
+#define MPU6050_CAL_READS_CNT 200
+#define MPU6050_CAL_DELAY_MS 10 
 
 // MPU6050: delays
 #define MPU6050_WAKE_UP_DELAY_MS     100	  // wait after sensor wakes up
@@ -143,7 +148,7 @@ esp_err_t mpu6050_read_temp_C(i2c_master_dev_handle_t dev, float *temp_C) {
 }
 
 
-esp_err_t mpu6050_read_gyro (i2c_master_dev_handle_t dev, float *X, float *Y, float *Z) {
+esp_err_t mpu6050_read_gyro (i2c_master_dev_handle_t dev, float *gyroX, float *gyroY, float *gyroZ) {
 	
 	esp_err_t err;
 	const uint8_t start_reg = MPU6050_REG_GYRO_XOUT_H;
@@ -161,16 +166,47 @@ esp_err_t mpu6050_read_gyro (i2c_master_dev_handle_t dev, float *X, float *Y, fl
 	int16_t rawZ = (int16_t) (gyro_data[4] << 8 | gyro_data[5]);
 	
 	// (3) convert to real values
-	*X = rawX / MPU6050_GYRO_LSB_PER_DEG;
-	*Y = rawY / MPU6050_GYRO_LSB_PER_DEG;	
-	*Z = rawZ / MPU6050_GYRO_LSB_PER_DEG;
+	*gyroX = rawX / MPU6050_GYRO_LSB_PER_DEG;
+	*gyroY = rawY / MPU6050_GYRO_LSB_PER_DEG;	
+	*gyroZ = rawZ / MPU6050_GYRO_LSB_PER_DEG;
 	
 	return ESP_OK;
 
 }
 
 
-esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *gX, float *gY, float *gZ) {
+// measure gyro offset, in deg/s; the board must not move
+esp_err_t mpu6050_calibrate_gyro(i2c_master_dev_handle_t dev, float *offX, float *offY, float *offZ) {
+	
+	esp_err_t err;
+	float sumX = 0, sumY = 0, sumZ = 0;
+	float gyroX = 0, gyroY = 0, gyroZ = 0;
+	
+	ESP_LOGI(TAG, "DO NOT SHAKE THE GYRO, CALIBRATION IS GOING");
+	
+	for (int i = 0; i < MPU6050_CAL_READS_CNT; i++) {
+		err = mpu6050_read_gyro(dev, &gyroX, &gyroY, &gyroZ);
+		if (err != ESP_OK) {
+			return err;
+		}
+		sumX += gyroX;
+		sumY += gyroY;
+		sumZ += gyroZ;
+		
+		vTaskDelay(pdMS_TO_TICKS(MPU6050_CAL_DELAY_MS));
+	}
+	
+	*offX = sumX / MPU6050_CAL_READS_CNT;
+	*offY = sumY / MPU6050_CAL_READS_CNT;
+	*offZ = sumZ / MPU6050_CAL_READS_CNT;
+	
+	ESP_LOGI(TAG, "CALIBRATION SUCCESSFULLY FINISHED");
+	
+	return ESP_OK;
+}
+
+
+esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *accelX, float *accelY, float *accelZ) {
 
 	esp_err_t err;
 	const uint8_t start_reg = MPU6050_REG_ACCEL_XOUT_H;
@@ -188,9 +224,9 @@ esp_err_t mpu6050_read_accel (i2c_master_dev_handle_t dev, float *gX, float *gY,
 	int16_t rawZ = (int16_t)(accel_data[4] << 8 | accel_data[5]);
 	
 	// (3) convert to real values
-	*gX = rawX / MPU6050_ACCEL_LSB_PER_G;
-	*gY = rawY / MPU6050_ACCEL_LSB_PER_G;
-	*gZ = rawZ / MPU6050_ACCEL_LSB_PER_G;
+	*accelX = rawX / MPU6050_ACCEL_LSB_PER_G;
+	*accelY = rawY / MPU6050_ACCEL_LSB_PER_G;
+	*accelZ = rawZ / MPU6050_ACCEL_LSB_PER_G;
 	
 		
 	return ESP_OK;

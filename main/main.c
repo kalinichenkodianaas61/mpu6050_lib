@@ -9,11 +9,6 @@
 // components
 #include "mpu6050.h"
 
-// board: pins and I2C bus
-#define I2C_SDA_PIN 				 5
-#define I2C_SCL_PIN 				 4
-#define I2C_GLITCH_IGNORE_CNT        7        // filter out short spikes, 7 is the typical value
-
 // app
 #define ACCEL_PERIOD_MS 	 		 250
 #define TEMP_PERIOD_MS     		     3000
@@ -29,14 +24,24 @@ void app_main(void) {
 	i2c_master_dev_handle_t mpu6050;
 	mpu6050_init(&mpu6050);
 	
+	// ===== GYRO CALIBRATION =====
+	float offX = 0, offY = 0, offZ = 0;
+	err = mpu6050_calibrate_gyro(mpu6050, &offX, &offY, &offZ);
+	if (err != ESP_OK) {
+		ESP_LOGW(TAG, "GYRO CALIBRATION FAILED: %s", esp_err_to_name(err));
+	}
+	
 	// ===== GYRO READING =====
 	while (1) {
-		float X = 0, Y = 0, Z = 0;
-		err = mpu6050_read_gyro(mpu6050, &X, &Y, &Z);
+		float gyroX = 0, gyroY = 0, gyroZ = 0;
+		err = mpu6050_read_gyro(mpu6050, &gyroX, &gyroY, &gyroZ);
 		if (err != ESP_OK) {
 			ESP_LOGW(TAG, "GYRO READ FAILED: %s", esp_err_to_name(err));
 		} else {
-			ESP_LOGI(TAG, "GYRO | X: %+8.2f Y: %+8.2f Z: %+8.2f (deg/s)", X, Y, Z);
+			ESP_LOGI(TAG, "GYRO | X: %+8.2f Y: %+8.2f Z: %+8.2f (deg/s)", 
+			gyroX -= offX, 
+			gyroY -= offY, 
+			gyroZ -= offZ);
 		}
 				
 		vTaskDelay(pdMS_TO_TICKS(GYRO_PERIOD_MS));
@@ -61,16 +66,16 @@ void app_main(void) {
 	// ===== ACCEL READING ======
 	// reading accel in a loop
 //	while(1) {
-//		float gX = 0, gY = 0, gZ = 0;
-//        err = mpu6050_read_accel(mpu6050, &gX, &gY, &gZ);
+//		float accelX = 0, accelY = 0, accelZ = 0;
+//        err = mpu6050_read_accel(mpu6050, &accelX, &accelY, &accelZ);
 //		
 //		if (err != ESP_OK) {
 //			ESP_LOGW(TAG, "ACCEL READ FAILED: %s", esp_err_to_name(err));
 //		} else {
 //			ESP_LOGI(TAG, "OX: %+7.*f | OY: %+7.*f | OZ: %+7.*f", 
-//				ACCEL_DP_NUMBER, gX,
-//				ACCEL_DP_NUMBER, gY,
-//				ACCEL_DP_NUMBER, gZ);
+//				ACCEL_DP_NUMBER, accelX,
+//				ACCEL_DP_NUMBER, accelY,
+//				ACCEL_DP_NUMBER, accelZ);
 //		}
 //		
 //		vTaskDelay(pdMS_TO_TICKS(ACCEL_PERIOD_MS));
