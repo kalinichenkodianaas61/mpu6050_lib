@@ -5,10 +5,6 @@
 #include "esp_log.h"
 #include "mpu6050.h"
 
-// board: pins and I2C bus
-#define I2C_SDA_PIN 				 5
-#define I2C_SCL_PIN 				 4
-#define I2C_GLITCH_IGNORE_CNT        7        // filter out short spikes, 7 is the typical value
 
 // MPU6050: I2C
 #define MPU6050_ADDR 				 0x68     // AD0 -> GND (0x69 if AD0 -> VCC)
@@ -34,7 +30,7 @@
 #define MPU6050_ACCEL_LSB_PER_G 	 16384.0f // accel sensitivity (for range +-2g)
 #define MPU6050_TEMP_LSB_PER_DEG_C   340.0f   // temperature sensitivity
 #define MPU6050_TEMP_OFFSET_DEG_C    36.53f   // temperature when raw value is 0
-#define MPU6050_GYRO_LSB_PER_DEG     131.0f   // gyro sensitivity (for range +-250 deg/s)
+#define MPU6050_GYRO_LSB_PER_DPS     131.0f   // gyro sensitivity (for range +-250 deg/s)
 
 // MPU6050: gyro calibration
 #define MPU6050_CAL_READS_CNT 200
@@ -43,36 +39,15 @@
 // MPU6050: delays
 #define MPU6050_WAKE_UP_DELAY_MS     100	  // wait after sensor wakes up
 
-// app
-#define ACCEL_PERIOD_MS 	 		 250
-#define TEMP_PERIOD_MS     		     3000
-#define GYRO_PERIOD_MS               250
-#define ACCEL_DP_NUMBER 	         2         // decimal places for printing 
-
 
 static const char *TAG = "mpu6050";
 
 
-esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
+esp_err_t mpu6050_init (i2c_master_bus_handle_t bus, i2c_master_dev_handle_t *dev) {
 	esp_err_t err;
 
-	// ======= CREATING I2C-BUS AND ADDING MPU6050 ========
-	// (1) i2c-bus config
-	i2c_master_bus_config_t bus_cfg = {
-		.i2c_port = I2C_NUM_0,
-		.sda_io_num = I2C_SDA_PIN,
-		.scl_io_num = I2C_SCL_PIN,
-		.clk_source = I2C_CLK_SRC_DEFAULT,
-		.glitch_ignore_cnt = I2C_GLITCH_IGNORE_CNT,
-		.flags.enable_internal_pullup = true,
-	};
-	i2c_master_bus_handle_t bus;
-	err = i2c_new_master_bus(&bus_cfg, &bus);
-	if (err != ESP_OK) {
-		return err;
-	}
-
-	// (2) mpu6050 config
+	// ======= ADDING MPU6050 ========
+	// (1) mpu6050 config
 	i2c_device_config_t mpu6050_cfg = {
 		.dev_addr_length = I2C_ADDR_BIT_LEN_7,
 		.device_address = MPU6050_ADDR,
@@ -93,13 +68,13 @@ esp_err_t mpu6050_init (i2c_master_dev_handle_t *dev) {
 		return err;
 	}
 
-	if (who_am_i == MPU6050_ADDR) {
-		ESP_LOGI(TAG, "DEVICE ADDRESS: 0x%02X", who_am_i);
+	if (who_am_i == MPU6050_WHO_AM_I_VAL) {
+		ESP_LOGI(TAG, "DEVICE ID: 0x%02X", who_am_i);
 	} else {
-		ESP_LOGW(TAG, "UNEXPECTED DEVICE ADDRESS: 0x%02X", who_am_i);
+		ESP_LOGW(TAG, "UNEXPECTED DEVICE ID: 0x%02X", who_am_i);
 	}
 
-	// (2) write in PWR_MGMT1 register: sleep off, PLL with X axis gyro reference, temp disable
+	// (2) write in PWR_MGMT1 register: sleep off, PLL with X axis gyro reference, temp enable
 	const uint8_t data[2] = {MPU6050_REG_PWR_MGMT_1, MPU6050_PWR_MGMT_1_VAL};
 	err = i2c_master_transmit(*dev, data, 2, MPU6050_XFER_TIMEOUT_MS);
 	if (err != ESP_OK) {
@@ -133,7 +108,7 @@ esp_err_t mpu6050_read_temp_C(i2c_master_dev_handle_t dev, float *temp_C) {
 	uint8_t data[2];
 
 	// (1) read temp
-	err = i2c_master_transmit_receive(dev, &start_reg, 1, data, 2, 100);
+	err = i2c_master_transmit_receive(dev, &start_reg, 1, data, 2, MPU6050_XFER_TIMEOUT_MS);
 	if (err != ESP_OK) {
 		return err;
 	}
@@ -166,9 +141,9 @@ esp_err_t mpu6050_read_gyro (i2c_master_dev_handle_t dev, float *gyroX, float *g
 	int16_t rawZ = (int16_t) (gyro_data[4] << 8 | gyro_data[5]);
 	
 	// (3) convert to real values
-	*gyroX = rawX / MPU6050_GYRO_LSB_PER_DEG;
-	*gyroY = rawY / MPU6050_GYRO_LSB_PER_DEG;	
-	*gyroZ = rawZ / MPU6050_GYRO_LSB_PER_DEG;
+	*gyroX = rawX / MPU6050_GYRO_LSB_PER_DPS;
+	*gyroY = rawY / MPU6050_GYRO_LSB_PER_DPS;	
+	*gyroZ = rawZ / MPU6050_GYRO_LSB_PER_DPS;
 	
 	return ESP_OK;
 
